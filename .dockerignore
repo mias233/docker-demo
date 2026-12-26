@@ -1,0 +1,4 @@
+# Only allow app source and its dependency manifest into the build context.
+**
+!app.py
+!requirements.txt

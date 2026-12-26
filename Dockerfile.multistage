@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: Run security checks and build app dependencies.
+FROM python:3.11-alpine AS builder
+
+WORKDIR /build
+
+RUN python -m venv /opt/security-tools \
+    && /opt/security-tools/bin/pip install --no-cache-dir mypy pip-audit bandit pylint black
+
+RUN --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt,ro \
+    --mount=type=bind,source=app.py,target=/tmp/app.py,ro \
+    python -m pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt \
+    && /opt/security-tools/bin/mypy --ignore-missing-imports /tmp/app.py \
+    && /opt/security-tools/bin/pip-audit -r /tmp/requirements.txt \
+    && /opt/security-tools/bin/bandit -q /tmp/app.py \
+    && PYTHONPATH=/install/lib/python3.11/site-packages \
+    /opt/security-tools/bin/pylint --errors-only /tmp/app.py \
+    && /opt/security-tools/bin/black --check /tmp/app.py
+
+# Stage 2: Create the small runtime image.
+FROM python:3.11-alpine AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Create a restricted system user and group.
+RUN addgroup -S appuser \
+    && adduser -S -D -H -G appuser -s /sbin/nologin appuser \
+    && chmod 755 /app \
+    && mkdir -p /tmp \
+    && chmod 1777 /tmp
+
+# Copy only installed dependencies from the builder stage.
+COPY --from=builder /install /usr/local
+
+# Remove package-management/build tools that are not needed to run the app.
+RUN python -m pip uninstall --yes pip setuptools wheel
+
+# Copy only the app source and make it root-owned/read-only.
+COPY --chown=root:root --chmod=444 app.py ./app.py
+
+# Run as the restricted user instead of root.
+USER appuser
+
+# Document the app's container port.
+EXPOSE 8000
+
+# Start FastAPI with Uvicorn.
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
